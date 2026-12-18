@@ -22,6 +22,6 @@
     "files": ["main.js", "preload.js", "renderer/**"],
     "win": { "target": "nsis" },
     "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true },
-    "artifactName": "Setup.${ext}"
+    "artifactName": "LogicielAliment-Setup.${ext}"
   }
 }
