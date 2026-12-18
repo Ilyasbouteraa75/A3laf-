@@ -1,0 +1,27 @@
+{
+  "name": "logiciel-aliment",
+  "version": "1.0.1",
+  "description": "لوجيسيال تسيير مصنع العلف",
+  "main": "main.js",
+  "author": "Aliment",
+  "scripts": {
+    "start": "electron .",
+    "postinstall": "electron-builder install-app-deps",
+    "dist": "electron-builder --win --publish never"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.7.0"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "dz.logiciel.aliment",
+    "productName": "Logiciel Aliment",
+    "files": ["main.js", "preload.js", "renderer/**"],
+    "win": { "target": "nsis" },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true },
+    "artifactName": "Setup.${ext}"
+  }
+}
