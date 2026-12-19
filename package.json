@@ -7,7 +7,7 @@
   "scripts": {
     "start": "electron .",
     "postinstall": "electron-builder install-app-deps",
-    "dist": "electron-builder --win --publish never"
+    "dist": "electron-builder --win --ia32 --publish never"
   },
   "dependencies": {
     "better-sqlite3": "^11.7.0"
@@ -20,7 +20,7 @@
     "appId": "dz.logiciel.aliment",
     "productName": "Logiciel Aliment",
     "files": ["main.js", "preload.js", "renderer/**"],
-    "win": { "target": "nsis" },
+    "win": { "target": [{ "target": "nsis", "arch": ["ia32"] }] },
     "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true },
     "artifactName": "LogicielAliment-Setup.${ext}"
   }
