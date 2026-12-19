@@ -1,19 +1,19 @@
 {
   "name": "logiciel-aliment",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "لوجيسيال تسيير مصنع العلف",
   "main": "main.js",
   "author": "Aliment",
   "scripts": {
     "start": "electron .",
-    "postinstall": "electron-builder install-app-deps",
+    "postinstall": "electron-builder install-app-deps --arch=ia32",
     "dist": "electron-builder --win --ia32 --publish never"
   },
   "dependencies": {
-    "better-sqlite3": "^11.7.0"
+    "better-sqlite3": "9.6.0"
   },
   "devDependencies": {
-    "electron": "^33.2.0",
+    "electron": "22.3.27",
     "electron-builder": "^25.1.8"
   },
   "build": {
