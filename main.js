@@ -110,7 +110,17 @@ app.whenReady().then(() => {
     width: 1280, height: 800, autoHideMenuBar: true, title: 'لوجيسيال مصنع العلف',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true }
   });
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  const indexPath = path.join(__dirname, 'renderer', 'index.html');
+  if (!fs.existsSync(indexPath)) dialog.showErrorBox('ملف ناقص', 'الملف غير موجود:\n' + indexPath + '\nضع index.html و app.js و style.css داخل مجلد renderer');
+  let shown = false;
+  const wc = win.webContents;
+  wc.on('did-fail-load', (e, code, desc, url) => dialog.showErrorBox('فشل تحميل الصفحة', desc + ' (' + code + ')\n' + url));
+  wc.on('preload-error', (e, p, err) => dialog.showErrorBox('خطأ preload', String(err)));
+  wc.on('console-message', (e, level, msg, line, src) => {
+    if (level >= 3 && !shown) { shown = true; dialog.showErrorBox('خطأ JavaScript', msg + '\n' + src + ':' + line); }
+  });
+  wc.on('before-input-event', (e, i) => { if (i.type === 'keyDown' && i.key === 'F12') wc.toggleDevTools(); });
+  win.loadFile(indexPath);
 });
 
 app.on('window-all-closed', () => app.quit());
