@@ -23,10 +23,19 @@ const today = () => new Date().toLocaleDateString('sv');
 const getCfg = () => { try { return JSON.parse(fs.readFileSync(cfgPath, 'utf8')); } catch { return {}; } };
 const setCfg = o => fs.writeFileSync(cfgPath, JSON.stringify({ ...getCfg(), ...o }));
 
+// ترقية القاعدة القديمة بإضافة أعمدة جديدة فقط (لا يُحذف شيء)
+function migrate() {
+  const cols = db.prepare('PRAGMA table_info(invoices)').all().map(c => c.name);
+  for (const [n, d] of [['tva', 'REAL DEFAULT 0'], ['driver', 'TEXT'], ['plate', 'TEXT'], ['city', 'TEXT']]) {
+    if (!cols.includes(n)) db.exec(`ALTER TABLE invoices ADD COLUMN ${n} ${d}`);
+  }
+}
+
 function openDb() {
   db = new Database(dbPath);
   db.pragma('foreign_keys = ON');
   db.exec(SCHEMA);
+  migrate();
 }
 
 app.whenReady().then(() => {
@@ -59,32 +68,31 @@ app.whenReady().then(() => {
     return first;
   })(ops));
 
-  ipcMain.handle('bk:status', () => {
-    const c = getCfg();
-    return { dir: c.flashDir || '', exists: !!c.flashDir && fs.existsSync(c.flashDir), last: c.lastBackup || '' };
-  });
-  ipcMain.handle('bk:choose', async () => {
-    const r = await dialog.showOpenDialog(win, { title: 'اختر مجلد الفلاش ديسك', properties: ['openDirectory'] });
-    if (r.canceled) return false;
-    setCfg({ flashDir: r.filePaths[0] });
-    return true;
-  });
+  ipcMain.handle('bk:status', () => ({ last: getCfg().lastBackup || '', dir: getCfg().backupDir || '' }));
   ipcMain.handle('bk:run', async () => {
     const c = getCfg();
-    if (!c.flashDir || !fs.existsSync(c.flashDir)) return { ok: false, msg: 'أدخل الفلاش ديسك ثم أعد المحاولة\n' + (c.flashDir || '') };
+    const startDir = c.backupDir && fs.existsSync(c.backupDir) ? c.backupDir : app.getPath('desktop');
+    const r = await dialog.showSaveDialog(win, {
+      title: 'اختر مكان حفظ النسخة الاحتياطية (مثلا الفلاش)',
+      defaultPath: path.join(startDir, `backup_${today()}.db`),
+      filters: [{ name: 'Database', extensions: ['db'] }]
+    });
+    if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+    let dest = r.filePath;
+    if (!/\.db$/i.test(dest)) dest += '.db';
+    const tmp = dest + '.tmp';
     try {
-      const tmp = path.join(c.flashDir, 'data.db.tmp');
       await db.backup(tmp);
-      fs.renameSync(tmp, path.join(c.flashDir, 'data.db'));
-      fs.copyFileSync(path.join(c.flashDir, 'data.db'), path.join(c.flashDir, `backup_${today()}.db`));
-      const old = fs.readdirSync(c.flashDir).filter(f => /^backup_\d{4}-\d\d-\d\d\.db$/.test(f)).sort();
-      old.slice(0, Math.max(0, old.length - 7)).forEach(f => fs.unlinkSync(path.join(c.flashDir, f)));
-      setCfg({ lastBackup: new Date().toISOString() });
-      return { ok: true };
-    } catch (err) { return { ok: false, msg: 'فشل النسخ: ' + err.message }; }
+      fs.renameSync(tmp, dest);
+      setCfg({ lastBackup: new Date().toISOString(), backupDir: path.dirname(dest) });
+      return { ok: true, file: dest };
+    } catch (err) {
+      try { fs.unlinkSync(tmp); } catch {}
+      return { ok: false, msg: 'فشل النسخ: ' + err.message };
+    }
   });
   ipcMain.handle('bk:restore', async () => {
-    const r = await dialog.showOpenDialog(win, { title: 'اختر ملف data.db', defaultPath: getCfg().flashDir, filters: [{ name: 'Database', extensions: ['db'] }], properties: ['openFile'] });
+    const r = await dialog.showOpenDialog(win, { title: 'اختر ملف النسخة الاحتياطية (.db)', defaultPath: getCfg().backupDir, filters: [{ name: 'Database', extensions: ['db'] }], properties: ['openFile'] });
     if (r.canceled) return false;
     const src = r.filePaths[0];
     const head = Buffer.alloc(15); const fd = fs.openSync(src, 'r'); fs.readSync(fd, head, 0, 15, 0); fs.closeSync(fd);
@@ -120,6 +128,7 @@ app.whenReady().then(() => {
     if (level >= 3 && !shown) { shown = true; dialog.showErrorBox('خطأ JavaScript', msg + '\n' + src + ':' + line); }
   });
   wc.on('before-input-event', (e, i) => { if (i.type === 'keyDown' && i.key === 'F12') wc.toggleDevTools(); });
+  win.on('focus', () => wc.focus());
   win.loadFile(indexPath);
 });
 
