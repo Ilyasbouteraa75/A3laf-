@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('api', {
   backupExtraClear: () => i('bk:extraClear'),
   backupOpen: () => i('bk:open'),
   restore: () => i('bk:restore'),
+  resetAll: () => i('db:reset'),
   restoreAuto: name => i('bk:restoreAuto', name),
   saveFile: (name, content) => i('file:save', name, content),
   openFile: () => i('file:open'),
@@ -21,4 +22,3 @@ contextBridge.exposeInMainWorld('api', {
   pwdSet: (pw, old) => i('pwd:set', pw, old),
   pwdRecover: code => i('pwd:recover', code)
 });
-
