@@ -40,10 +40,10 @@ function migrate() {
     if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
   };
   const L = {
-    invoices: [['tva', 'REAL DEFAULT 0'], ['driver', 'TEXT'], ['plate', 'TEXT'], ['city', 'TEXT'], ['party_name', 'TEXT'], ['status', "TEXT DEFAULT 'ok'"], ['num', 'INTEGER'], ['yr', 'INTEGER'], ['discount', 'REAL DEFAULT 0'], ['is_return', 'INTEGER DEFAULT 0'], ['src_doc', 'INTEGER']],
+    invoices: [['tva', 'REAL DEFAULT 0'], ['driver', 'TEXT'], ['plate', 'TEXT'], ['city', 'TEXT'], ['party_name', 'TEXT'], ['status', "TEXT DEFAULT 'ok'"], ['num', 'INTEGER'], ['yr', 'INTEGER'], ['discount', 'REAL DEFAULT 0'], ['is_return', 'INTEGER DEFAULT 0'], ['src_doc', 'INTEGER'], ['nb', 'INTEGER DEFAULT 0']],
     invoice_lines: [['cost', 'REAL DEFAULT 0'], ['lot', 'TEXT'], ['exp', 'TEXT']],
     products: [['price_whole', 'REAL DEFAULT 0'], ['shelf_days', 'INTEGER DEFAULT 0']],
-    parties: [['sys', 'INTEGER DEFAULT 0'], ['credit_limit', 'REAL DEFAULT 0'], ['price_mode', "TEXT DEFAULT 'retail'"]],
+    parties: [['sys', 'INTEGER DEFAULT 0'], ['credit_limit', 'REAL DEFAULT 0'], ['price_mode', "TEXT DEFAULT 'retail'"], ['main_product_id', 'INTEGER']],
     productions: [['in_qty', 'REAL DEFAULT 0'], ['exp', 'TEXT'], ['recipe_name', 'TEXT']],
     cash: [['cat', 'TEXT']]
   };
@@ -97,6 +97,12 @@ function restoreFrom(src, relaunch) {
   if (relaunch) { app.relaunch(); app.exit(0); } else openDb();
 }
 
+// نسخة تلقائية بعد كل عملية حفظ (بعد 4 ثوان من آخر عملية حتى لا تتكرر بلا داع)
+let bkTimer = null, bkBusy = false;
+function scheduleBackup() {
+  clearTimeout(bkTimer);
+  bkTimer = setTimeout(async () => { if (bkBusy) return scheduleBackup(); bkBusy = true; try { await autoBackup(); } catch {} bkBusy = false; }, 4000);
+}
 const hashPw = (pw, salt) => crypto.pbkdf2Sync(String(pw), salt, 100000, 32, 'sha256').toString('hex');
 
 app.whenReady().then(() => {
@@ -136,10 +142,11 @@ app.whenReady().then(() => {
   ipcMain.handle('all', (e, sql, p) => db.prepare(sql).all(...p));
   ipcMain.handle('run', (e, sql, p) => {
     const r = db.prepare(sql).run(...p);
+    scheduleBackup();
     return { id: Number(r.lastInsertRowid), changes: r.changes };
   });
   // ops: [[sql, params]]; '$first' = id of first statement, '$last' = id of previous
-  ipcMain.handle('tx', (e, ops) => db.transaction(list => {
+  ipcMain.handle('tx', (e, ops) => { const out = db.transaction(list => {
     let first = null, last = null;
     list.forEach(([sql, p], idx) => {
       const r = db.prepare(sql).run(...p.map(x => x === '$first' ? first : x === '$last' ? last : x));
@@ -147,7 +154,7 @@ app.whenReady().then(() => {
       if (idx === 0) first = last;
     });
     return first;
-  })(ops));
+  })(ops); scheduleBackup(); return out; });
 
   /* ---- النسخ الاحتياطي ---- */
   ipcMain.handle('bk:status', () => {
@@ -194,6 +201,18 @@ app.whenReady().then(() => {
   ipcMain.handle('bk:restoreAuto', (e, name) => {
     if (!/^auto_[\d-]+\.db$/.test(name)) throw new Error('اسم غير صالح');
     restoreFrom(path.join(backupDir, name), true);
+    return true;
+  });
+
+  // تصفير البرنامج: يُحفظ كل شيء في نسخة أولا ثم تُمسح الجداول (وتبقى إعدادات المؤسسة)
+  ipcMain.handle('db:reset', async () => {
+    fs.mkdirSync(backupDir, { recursive: true });
+    await db.backup(path.join(backupDir, `before-reset_${Date.now()}.db`));
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'settings'").all().map(t => t.name);
+    db.pragma('foreign_keys = OFF');
+    db.transaction(() => { tables.forEach(t => db.prepare(`DELETE FROM ${t}`).run()); try { db.prepare('DELETE FROM sqlite_sequence').run(); } catch {} })();
+    db.pragma('foreign_keys = ON');
+    try { db.exec('VACUUM'); } catch {}
     return true;
   });
 
