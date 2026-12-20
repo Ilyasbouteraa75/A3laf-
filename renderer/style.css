@@ -82,8 +82,18 @@ td.empty{text-align:center;color:var(--mut);padding:26px}
 .moreb{text-align:center;margin:0 0 12px}
 .bdg{display:inline-block;padding:2px 9px;border-radius:12px;font-size:12px;font-weight:700;background:var(--blue2);color:var(--blue)}
 .bdg.green{background:#e5f6ec;color:var(--green)}.bdg.red{background:#fdeaea;color:var(--red)}.bdg.orange{background:#fdf0dc;color:#b06a12}.bdg.blue{background:var(--blue2);color:var(--blue)}.bdg.white{background:#ffffff33;color:#fff}
-.muted{color:var(--mut);font-size:12px}h3{margin:0 0 6px;color:var(--navy)}h4.sec{margin:18px 0 8px;color:var(--navy)}
-.warnbox{background:#fff1ef;color:var(--red);padding:10px;border-radius:8px}
+.muted{color:var(--mut);font-size:12px}
+a.pl{color:var(--blue);font-weight:700;cursor:pointer;text-decoration:underline dotted}a.pl:hover{text-decoration:underline}
+table.lg{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px;direction:rtl}
+table.lg th{background:#e9f0fa;border:1px solid #333;padding:5px 6px;position:static;text-align:center;color:#000}
+table.lg td{border:1px solid #333;padding:4px 6px;text-align:center}
+table.lg tr.h td{background:#eef2f7;font-weight:700}table.lg tr.pay td{background:#eaf7ee}
+table.lg.sm{width:auto;min-width:50%}
+.paper.stmt{direction:rtl;text-align:right}
+.paper.stmt .p-head,.paper.stmt .p-title{text-align:center}.paper.stmt .p-meta{direction:rtl}
+.paper.stmt .kpis{margin:10px 0}
+.paper .warnbox{margin:6px 0}h3{margin:0 0 6px;color:var(--navy)}h4.sec{margin:18px 0 8px;color:var(--navy)}
+.warnbox{background:#fff1ef;color:var(--red);padding:10px 14px;border-radius:8px;margin-bottom:12px;border:1px solid #f0c4c4}
 .qtot{margin:14px 0 4px;font-size:16px;background:var(--blue2);padding:10px 14px;border-radius:10px;color:var(--navy)}
 /* نوافذ */
 #modal:empty{display:none}
