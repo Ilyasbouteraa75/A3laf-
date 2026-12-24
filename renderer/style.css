@@ -218,3 +218,42 @@ a.forgot{color:var(--blue);font-size:12px}
 .ov .box{animation:pop .18s ease-out}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 @media print{*{animation:none!important;transition:none!important}.box,.card,.kpi{box-shadow:none}}
+
+/* ---------- الواجهة الفرنسية ---------- */
+html[dir=ltr] th{text-align:left}
+html[dir=ltr] .act{text-align:right}
+html[dir=ltr] #nav .n .alertbadge,html[dir=ltr] .ch .lg{margin-right:0;margin-left:auto}
+html[dir=ltr] .un{margin-right:0;margin-left:4px}
+
+/* ---------- تصميم الأزرق (حسب الصور) ---------- */
+:root{--navy:#071a3d;--navy2:#0d3f9e;--blue:#0a63e0;--blue2:#e3eefe;--bg:#dce8fb;--line:#c9daf5}
+body{background:var(--navy)}
+#top{background:var(--navy)}
+#shell{background:var(--navy)}
+#main{border-radius:14px;margin:0 0 0 2px;background-color:var(--bg);background-image:radial-gradient(140% 55% at 0% 112%,#8db8f066 0 60%,#0000 60.3%),radial-gradient(120% 45% at 100% 118%,#6fa4ee55 0 60%,#0000 60.3%),radial-gradient(90% 40% at 45% 116%,#ffffff99 0 60%,#0000 60.3%);background-attachment:local,local,local}
+/* القائمة */
+#nav .grp{--tone:#22c3ff;border-top:1px solid #1d4a94;margin-top:4px;padding-top:4px}
+#nav .grp:first-child{border:0}
+#nav .n{border-radius:10px}
+#nav .n .ic{background:none;color:#22c3ff;padding:4px}
+#nav .n.on{background:linear-gradient(90deg,#0a54d6,#1280ff);box-shadow:0 3px 12px #0a63e066}
+#nav .n.on .ic{background:none;color:#fff}
+#foot{background:var(--navy)}
+/* البطاقات والجداول */
+.card,.kpi,.tw,.qa{background:#f6f9ff;border-color:var(--line)}
+.qa{border-bottom:3px solid var(--c)}
+.ch,.ch.blue{background:linear-gradient(90deg,#062a75,#0a55cf)}
+th{background:#e3eefe}
+/* الأزرار والخانات */
+button{border-radius:10px}
+button:not([class]),button[type=submit]{background:linear-gradient(180deg,#1275ff,#0650c8)}
+button.g{background:#e7eefb;border:1px solid var(--line)}
+input,select,textarea{border-radius:10px;background:#eef4ff;border-color:#bcd2f5}
+input:focus,select:focus,textarea:focus{background:#fff}
+/* النوافذ: شريط أزرق في الأعلى */
+.ov{background:#071a3d99}
+.box{background:linear-gradient(180deg,#f7faff,#e9f1ff);border-radius:16px}
+.box:not(.sm):not(.paperbox)>h3{margin:-18px -18px 16px;padding:14px 20px;color:#fff;border-radius:16px 16px 0 0;background:radial-gradient(70% 160% at 0% 0%,#2a8cff 0 55%,#0000 55.5%),linear-gradient(90deg,#0a55d8,#0338a8)}
+.box:not(.sm):not(.paperbox)>h3 .ic{color:#fff}
+.box.paperbox{background:#dfe9fb}
+@media print{body,#shell,#main,.box{background:#fff!important}#main{margin:0;border-radius:0}}

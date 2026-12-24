@@ -366,11 +366,17 @@ const partyCfg = (type, title) => {
 crud('customers', partyCfg('customer', 'الزبائن'));
 crud('suppliers', partyCfg('supplier', 'الموردون'));
 
+/* تنبيه عند دفع أكبر من الدين (لا يمنع، فقد يكون تسبيقا) */
+async function checkOver(pid, cyc, amount) {
+  const p = (await A.all('SELECT * FROM parties WHERE id=?', [pid]))[0];
+  const due = Math.max(0, await cycleBal(p, +cyc || p.cycle || 1)), extra = r2(amount - due);
+  if (extra > 0.5 && !(await ask(`⚠ المبلغ أكبر من الدين\n${p.name}${p.cycle > 1 ? ' (دين هذه الدورة)' : ''}: الدين ${money(due)} والمبلغ ${money(amount)}\nالزائد ${money(extra)} يبقى تسبيقا. متابعة؟`))) throw new Error('لم يتم الحفظ');
+}
 H.paynow = async a => {
   const [id, back, cyc] = String(a).split(':');
   const p = (await A.all('SELECT * FROM parties WHERE id=?', [id]))[0];
   form((p.type === 'customer' ? 'قبض من الزبون: ' : 'دفع للمورد: ') + p.name, [{ k: 'amount', l: 'المبلغ', t: 'number', d: 0 }, { k: 'date', l: 'التاريخ', t: 'date', d: today() }, { k: 'note', l: 'ملاحظة' }], {},
-    async o => { if (o.amount <= 0) throw new Error('أدخل مبلغا أكبر من صفر'); const y = await A.run('INSERT INTO payments(party_id,date,amount,note,cycle) VALUES(?,?,?,?,COALESCE(?,(SELECT cycle FROM parties WHERE id=?)))', [id, o.date, o.amount, o.note, cyc ? +cyc : null, id]); await setUndo({ kind: 'pay', id: y.id }); await refresh(); if (back) setTimeout(() => H.stmt(cyc ? id + ':' + cyc : id), 60); });
+    async o => { if (o.amount <= 0) throw new Error('أدخل مبلغا أكبر من صفر'); await checkOver(id, cyc, o.amount); const y = await A.run('INSERT INTO payments(party_id,date,amount,note,cycle) VALUES(?,?,?,?,COALESCE(?,(SELECT cycle FROM parties WHERE id=?)))', [id, o.date, o.amount, o.note, cyc ? +cyc : null, id]); await setUndo({ kind: 'pay', id: y.id }); await refresh(); if (back) setTimeout(() => H.stmt(cyc ? id + ':' + cyc : id), 60); });
 };
 H.partyinv = async id => {
   const p = (await A.all('SELECT * FROM parties WHERE id=?', [id]))[0], sup = p.type === 'supplier';
@@ -400,7 +406,7 @@ H.stmt = async arg => {
   const [id, sel] = String(arg).split(':');
   const p = (await A.all('SELECT * FROM parties WHERE id=?', [id]))[0], cust = p.type === 'customer';
   const current = p.cycle || 1, cyc = +sel || current, old = cyc < current;
-  const rs = await A.all(`SELECT i.id iid, i.date, i.num, i.yr, i.is_return, i.discount, i.paid, i.total, l.qty, l.price, pr.name pname, pr.unit
+  const rs = await A.all(`SELECT i.id iid, i.type, i.ship, i.ship_us, i.unship, i.unship_us, i.date, i.num, i.yr, i.is_return, i.discount, i.paid, i.total, l.qty, l.price, pr.name pname, pr.unit
     FROM invoices i LEFT JOIN invoice_lines l ON l.invoice_id=i.id LEFT JOIN products pr ON pr.id=l.product_id
     WHERE i.party_id=? AND COALESCE(i.cycle,1)=? AND i.type IN ('sale','purchase') AND ${OKI} ORDER BY i.date, i.id, l.id`, [id, cyc]);
   const py = await A.all('SELECT * FROM payments WHERE party_id=? AND COALESCE(cycle,1)=? ORDER BY date, id', [id, cyc]);
@@ -421,6 +427,11 @@ H.stmt = async arg => {
       }
       const dsc = i.discount ? (i.is_return ? 1 : -1) * i.discount : 0;
       if (dsc) { sum += dsc; bal = r2(bal + dsc); rows.push({ d: '', n: '', t: 'Remise', q: '', pr: '', a: dsc, v: '', b: bal }); }
+      for (const x of invCharges(i)) {
+        if (!x.amount || x.us) continue;
+        const v = i.type === 'purchase' ? -x.amount : x.amount;
+        sum += v; bal = r2(bal + v); rows.push({ d: first ? i.date : '', n: first ? docNo(i) : '', t: x.fr, q: '', pr: '', a: v, v: '', b: bal }); first = false;
+      }
       const res = r2(i.total - sum);
       if (Math.abs(res) > 0.5) { bal = r2(bal + res); rows.push({ d: '', n: '', t: 'Régularisation (ancienne TVA)', q: '', pr: '', a: res, v: '', b: bal }); }
       if (i.paid) { bal = r2(bal - i.paid); rows.push({ d: '', n: '', t: i.paid < 0 ? 'Remboursé en espèces' : 'Payé à la facture', q: '', pr: '', a: '', v: i.paid, b: bal, cls: 'pay' }); }
@@ -506,6 +517,7 @@ H.convunit = async id => {
       ['UPDATE productions SET qty=qty*?, in_qty=in_qty*? WHERE product_id=?', [f, f, id]],
       ['UPDATE recipe_lines SET qty=qty*? WHERE product_id=?', [f, id]],
       ['UPDATE recipes SET base_qty=base_qty*? WHERE product_id=?', [f, id]],
+      ["UPDATE settings SET value=CAST(value AS REAL)/? WHERE value<>'' AND key IN (SELECT 'rcost_'||id FROM recipes WHERE product_id=?)", [f, id]],
       ['UPDATE stock_adj SET diff=diff*? WHERE product_id=?', [f, id]],
       ['UPDATE price_hist SET price_sell=price_sell/?, price_whole=price_whole/? WHERE product_id=?', [f, f, id]]
     ]);
@@ -567,9 +579,9 @@ H.payslip = async id => {
 };
 
 /* ---------- الإيرادات والمصاريف ---------- */
-const CATS = ['كهرباء', 'وقود', 'نقل', 'صيانة', 'أجور خارجية', 'ضرائب ورسوم', 'إيجار', 'مشتريات صغيرة', 'أخرى'];
+const CATS = ['شحن وتفريغ', 'كهرباء', 'وقود', 'نقل', 'صيانة', 'أجور خارجية', 'ضرائب ورسوم', 'إيجار', 'مشتريات صغيرة', 'أخرى'];
 crud('cash', {
-  title: 'الإيرادات والمصاريف', icon: 'money', table: 'cash', sql: 'SELECT * FROM cash ORDER BY date DESC, id DESC',
+  title: 'الإيرادات والمصاريف', icon: 'money', table: 'cash', sql: 'SELECT * FROM cash WHERE COALESCE(kind,\'\')<>\'adv\' ORDER BY date DESC, id DESC',
   fields: [{ k: 'date', l: 'التاريخ', t: 'date' }, { k: 'kind', l: 'النوع', t: 'select', o: [['expense', 'مصروف'], ['income', 'إيراد']] },
     { k: 'cat', l: 'صنف المصروف', t: 'select', o: [['', '— بدون —'], ...CATS.map(c => [c, c])] }, { k: 'label', l: 'البيان' }, { k: 'amount', l: 'المبلغ', t: 'number', d: 0 }],
   defaults: () => ({ date: today() }),
@@ -591,7 +603,7 @@ H.newpay = async () => {
   if (!ps.length) return say('أضف زبونا أو موردا أولا');
   form('دفعة جديدة', [{ k: 'party', l: 'الطرف', t: 'select', o: ps.map(p => [p.id, (p.type === 'customer' ? 'زبون: ' : 'مورد: ') + p.name]) },
     { k: 'amount', l: 'المبلغ', t: 'number', d: 0 }, { k: 'date', l: 'التاريخ', t: 'date', d: today() }, { k: 'note', l: 'ملاحظة' }], {},
-    async o => { if (o.amount <= 0) throw new Error('أدخل مبلغا أكبر من صفر'); const y = await A.run('INSERT INTO payments(party_id,date,amount,note,cycle) VALUES(?,?,?,?,(SELECT cycle FROM parties WHERE id=?))', [o.party, o.date, o.amount, o.note, o.party]); await setUndo({ kind: 'pay', id: y.id }); await refresh(); });
+    async o => { if (o.amount <= 0) throw new Error('أدخل مبلغا أكبر من صفر'); await checkOver(o.party, null, o.amount); const y = await A.run('INSERT INTO payments(party_id,date,amount,note,cycle) VALUES(?,?,?,?,(SELECT cycle FROM parties WHERE id=?))', [o.party, o.date, o.amount, o.note, o.party]); await setUndo({ kind: 'pay', id: y.id }); await refresh(); });
 };
 H.delpay = async id => {
   if (!(await ask('حذف الدفعة؟')) || !(await guard('الحذف محمي بكلمة سر'))) return;
@@ -673,7 +685,7 @@ function paper(o) {
       <div class="p-left">CH : ${o.driverHtml}<br>MT : ${o.plateHtml}</div>
       <table class="p-tot"><tr><td>HT</td><td class="n" id="tht">${o.ht}</td></tr>
         ${showDisc ? `<tr><td>REMISE ${o.discHtml}</td><td class="n" id="tdisc">${o.discv}</td></tr><tr><td>NET HT</td><td class="n" id="tnet">${o.net}</td></tr>` : ''}
-        <tr><td>TVA ${o.rateHtml}</td><td class="n" id="ttva">${o.tv}</td></tr><tr><td>TTC</td><td class="n" id="tttc">${o.ttc}</td></tr></table>
+        <tr><td>TVA ${o.rateHtml}</td><td class="n" id="ttva">${o.tv}</td></tr><tr><td>TTC</td><td class="n" id="tttc">${o.ttc}</td></tr>${o.extra || ''}</table>
     </div>
     <p class="p-words">${m.w} : <b id="words">${esc(o.words || '')}</b></p>
     <div class="p-sign">Fournisseur</div>${o.cancelled ? '<div class="stamp">ANNULÉE</div>' : ''}
@@ -751,7 +763,7 @@ async function openInv(type, opt) {
     rateHtml: `<input id="tva" class="rate" type="number" step="any" value="${co.tva}"> %`,
     discHtml: '<input id="disc" class="rate" placeholder="0 أو 5%">', discv: '0,00', net: '0,00',
     driverHtml: '<input id="driver">', plateHtml: '<input id="plate">', ht: '0,00', tv: '0,00', ttc: '0,00', words: ''
-  }) + `${isDoc ? '' : `<div class="row noprint pay"><label>${inv.ret ? 'المبلغ المُرجَع نقدا (يتعبّى تلقائيا)' : 'المدفوع (يتعبّى تلقائيا بالمجموع — عدّله إذا كان الدفع جزئيا أو كريدي)'}<input id="paid" type="number" step="any" value="0"></label><button type="button" data-fn="fullpay" style="align-self:end">دفع كامل</button></div>`}
+  }) + `${isDoc || opt.ret ? '' : chargeRows(sale ? 'على الزبون' : 'على المورد')}${isDoc ? '' : `<div class="row noprint pay"><label>${inv.ret ? 'المبلغ المُرجَع نقدا (يتعبّى تلقائيا)' : 'المدفوع (يتعبّى تلقائيا بالمجموع — عدّله إذا كان الدفع جزئيا أو كريدي)'}<input id="paid" type="number" step="any" value="0"></label><button type="button" data-fn="fullpay" style="align-self:end">دفع كامل</button></div>`}
     <div class="row noprint"><label style="flex:1;margin:0">ملاحظة<input id="note"></label></div>
     <div class="row noprint"><button data-fn="addline" type="button" class="g">${ic('plus')} سطر</button><span style="flex:1"></span><button data-fn="saveinv">${ic('check')} حفظ</button><button class="g" data-fn="close">إلغاء</button></div>`, 'paperbox');
   const onParty = async () => {
@@ -772,6 +784,11 @@ async function openInv(type, opt) {
   };
   $('#party').oninput = onParty; $('#party').onchange = onParty;
   $('#tva').oninput = calc; $('#disc').oninput = calc;
+  CHG.forEach(([k]) => {
+    const a = $('#c_' + k); if (!a) return;
+    a.oninput = calc; $(`#c_${k}_us`).onchange = calc;
+    if (old) { a.value = old[k] || ''; $(`#c_${k}_us`).value = old[k + '_us'] === 0 ? '0' : '1'; $(`#c_${k}_show`).checked = !!old[k + '_show']; }
+  });
   if (!isDoc) $('#paid').oninput = () => { inv.paidTouched = true; };
   const pf = opt.prefill;
   if (old) {
@@ -829,11 +846,14 @@ function calc() {
   const sg = inv.ret ? -1 : 1, disc = parseDisc($('#disc')?.value, ht), net = r2(ht - disc), tv = r2(net * (+$('#tva').value || 0) / 100), ttc = r2(net + tv);
   $('#tht').textContent = fmt(sg * ht); $('#tdisc').textContent = fmt(sg * disc); $('#tnet').textContent = fmt(sg * net); $('#ttva').textContent = fmt(sg * tv); $('#tttc').textContent = fmt(sg * ttc);
   $('#words').textContent = (inv.ret ? 'Avoir : ' : '') + frWords(ttc);
-  inv.total = sg * net;                       // الحسابات الفعلية بدون TVA (تظهر في الفاتورة فقط)
+  const adj = chargesOf({ type: inv.type, chg: readCharges() });
+  inv.total = r2(sg * net + adj);             // الحسابات الفعلية بدون TVA (تظهر في الفاتورة فقط)
+  if ($('#c_net')) $('#c_net').textContent = adj ? `المطلوب مع الشحن والتفريغ: ${money(inv.total)}` : '';
   if (!inv.isDoc && !inv.paidTouched) $('#paid').value = inv.total;
 }
 H.fullpay = () => { calc(); $('#paid').value = inv.total; inv.paidTouched = true; };
 
+const readCharges = () => CHG.filter(([k]) => $('#c_' + k)).map(([k, ar]) => ({ k, ar, amount: Math.max(0, +$('#c_' + k).value || 0), us: $(`#c_${k}_us`).value === '1', show: $(`#c_${k}_show`).checked }));
 function collect() {
   const lines = [...document.querySelectorAll('#lines tr.ln')].map(tr => ({
     p: tr.querySelector('.lp').value, q: +tr.querySelector('.lq').value || 0, r: +tr.querySelector('.lr').value || 0,
@@ -842,7 +862,7 @@ function collect() {
   })).filter(l => l.q > 0);
   return {
     type: inv.type, ret: inv.ret, editId: inv.editId, srcDoc: inv.srcDoc, name: $('#party').value.trim(), date: $('#date').value || today(), city: $('#city').value.trim(),
-    driver: $('#driver').value.trim(), plate: $('#plate').value.trim(), rate: +$('#tva').value || 0, discText: $('#disc').value, paid: inv.isDoc ? 0 : (+$('#paid').value || 0), note: $('#note').value, lines
+    driver: $('#driver').value.trim(), plate: $('#plate').value.trim(), rate: +$('#tva').value || 0, discText: $('#disc').value, paid: inv.isDoc ? 0 : (+$('#paid').value || 0), note: $('#note').value, lines, chg: readCharges()
   };
 }
 H.saveinv = async () => {
@@ -870,13 +890,29 @@ async function riskWarnings(d, prods, found) {
 }
 
 /* حفظ فاتورة/مستند (جديد أو تعديل) — يُستعمل أيضا في البيع السريع */
+function chargesOf(d) {           // ما يُضاف لحساب الطرف (بيع) أو يُنقص من ديننا له (شراء)
+  const c = d.chg || [];
+  return r2(c.reduce((s, x) => s + (x.us ? 0 : x.amount), 0) * (d.type === 'purchase' ? -1 : 1));
+}
+const CHG = [['ship', 'الشحن', 'Frais de chargement'], ['unship', 'التفريغ', 'Frais de déchargement']];
+async function migrateCharges() {       // الأعمدة تُضاف من هنا عند التشغيل
+  const add = async (t, c, def) => { if (!(await A.all(`PRAGMA table_info(${t})`)).some(x => x.name === c)) await A.run(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`); };
+  for (const [k] of CHG) { await add('invoices', k, 'REAL DEFAULT 0'); await add('invoices', k + '_us', 'INTEGER DEFAULT 1'); await add('invoices', k + '_show', 'INTEGER DEFAULT 0'); }
+  await add('cash', 'inv_id', 'INTEGER');
+}
+const invCharges = i => CHG.map(([k, ar, fr]) => ({ k, ar, fr, amount: +i[k] || 0, us: i[k + '_us'] !== 0, show: !!i[k + '_show'] }));
+function chargeRows(partyLabel) {
+  return `<div class="noprint">${CHG.map(([k, ar]) => `<div class="row"><label style="flex:2">${ar}<input id="c_${k}" type="number" step="any" placeholder="0"></label><label style="flex:2">على من<select id="c_${k}_us"><option value="1">علينا</option><option value="0">${partyLabel}</option></select></label><label class="inl" style="align-self:center"><input id="c_${k}_show" type="checkbox"> تظهر في الفاتورة</label></div>`).join('')}<p class="muted" id="c_net"></p></div>`;
+}
+
 async function commitInvoice(d, prods = inv.prods, parties = inv.parties) {
   const m = DT[d.type], isFin = !!m.fin, sale = m.party === 'customer', sg = m.stock, ret = d.ret ? 1 : 0;
   if (!d.name) { await say('اكتب اسم ' + (sale ? 'الزبون' : 'المورد')); return 0; }
   if (!d.lines.length) { await say('أضف سطرا واحدا على الأقل'); return 0; }
   for (const l of d.lines) if (l.p === 'new' && !l.newName) { await say('اكتب اسم المادة الجديدة'); return 0; }
   const ht = r2(d.lines.reduce((s, l) => s + l.q * l.r, 0)), disc = parseDisc(d.discText, ht), net = r2(ht - disc);
-  const total = r2(net * (ret ? -1 : 1));       // TVA للعرض في الفاتورة فقط ولا تدخل في الأرصدة
+  const chg = isFin && !ret ? (d.chg || []) : [];
+  const total = r2(net * (ret ? -1 : 1) + (isFin && !ret ? chargesOf(d) : 0));       // TVA للعرض في الفاتورة فقط ولا تدخل في الأرصدة
   let paid = isFin ? d.paid : 0;
   if (ret) paid = -Math.abs(paid);
   const stockOf = pid => prods.find(p => p.id == pid);
@@ -947,6 +983,12 @@ async function commitInvoice(d, prods = inv.prods, parties = inv.parties) {
       } else if (d.type === 'purchase' && !ret && p.price_buy === 0) ops.push(['UPDATE products SET price_buy=? WHERE id=?', [l.r, l.p]]);
     }
   }
+  // الشحن والتفريغ: الأعمدة + خروج المبلغ من الصندوق (علينا = مصروف، على الغير = سلفة لا تُحسب مصروفا)
+  if (d.editId) ops.push(['DELETE FROM cash WHERE inv_id=?', [d.editId]]);
+  for (const c of chg) {
+    ops.push([`UPDATE invoices SET ${c.k}=?, ${c.k}_us=?, ${c.k}_show=? WHERE id=${d.editId ? '?' : '(SELECT MAX(id) FROM invoices)'}`, [c.amount, c.us ? 1 : 0, c.show ? 1 : 0, ...(d.editId ? [d.editId] : [])]]);
+    if (c.amount > 0) ops.push([`INSERT INTO cash(date,kind,cat,label,amount,inv_id) VALUES(?,?,?,?,?,${d.editId ? '?' : '(SELECT MAX(id) FROM invoices)'})`, [d.date, c.us ? 'expense' : 'adv', 'شحن وتفريغ', `${c.ar} — ${m.label} — ${d.name}`, c.amount, ...(d.editId ? [d.editId] : [])]]);
+  }
   if (d.srcDoc) ops.push(["UPDATE invoices SET status='converted' WHERE id=?", [d.srcDoc]]);
   const costs = async () => d.type === 'purchase' ? Object.fromEntries((await A.all(`SELECT id, price_buy FROM products WHERE id IN (${lines.map(() => '?').join(',')})`, lines.map(l => l.p))).map(x => [x.id, x.price_buy])) : {};
   const before = await costs();
@@ -958,6 +1000,11 @@ async function commitInvoice(d, prods = inv.prods, parties = inv.parties) {
 }
 
 /* ---------- عرض / إلغاء ---------- */
+const shownAdj = i => chargesOf({ type: i.type, chg: invCharges(i).filter(x => x.show) });
+function printCharges(i, ttc) {          // أسطر داخل جدول المجموع في الفاتورة
+  const c = invCharges(i).filter(x => x.amount && x.show), adj = shownAdj(i);
+  return c.map(x => `<tr><td>${x.fr}${x.us ? ' (à notre charge)' : ''}</td><td class="n">${fmt(x.amount)}</td></tr>`).join('') + (adj ? `<tr><td><b>NET À PAYER</b></td><td class="n"><b>${fmt(ttc + adj)}</b></td></tr>` : '');
+}
 H.vinv = async id => {
   const co = await getCo();
   const i = (await A.all('SELECT i.*, COALESCE(i.party_name, p.name) pname, p.phone, p.address FROM invoices i JOIN parties p ON p.id=i.party_id WHERE i.id=?', [id]))[0];
@@ -972,7 +1019,7 @@ H.vinv = async id => {
     dateHtml: esc(dmy(i.date)), cityHtml: esc(i.city || ''),
     rowsHtml: ls.map(l => `<tr class="ln"><td class="c1"></td><td>${esc(l.name)}</td><td class="n">${num(Math.abs(l.qty))}</td><td class="n">${fmt(l.price)}</td><td class="n">${fmt(Math.abs(l.qty) * l.price * sg)}</td></tr>`).join(''),
     rateHtml: rate ? `${rate} %` : '', discHtml: '', driverHtml: esc(i.driver || ''), plateHtml: esc(i.plate || ''),
-    ht: fmt(sg * ht), discv: fmt(sg * disc), net: fmt(sg * net), tv: fmt(sg * tvAmt), ttc: fmt(sg * ttcAmt), words: (i.is_return ? 'Avoir : ' : '') + frWords(ttcAmt)
+    ht: fmt(sg * ht), discv: fmt(sg * disc), net: fmt(sg * net), tv: fmt(sg * tvAmt), ttc: fmt(sg * ttcAmt), words: (i.is_return ? 'Avoir : ' : '') + frWords(ttcAmt + shownAdj(i)), extra: printCharges(i, sg * ttcAmt)
   }) + `<p class="noprint muted">${m.fin ? `المدفوع: ${money(i.paid)} — المتبقي: ${money(i.total - i.paid)}` : ''}${i.note ? ' — ملاحظة: ' + esc(i.note) : ''}${profit !== null && !canc ? ` — الربح التقريبي: <b>${money(profit)}</b>` : ''}</p>
     <div class="row noprint"><button data-fn="print">${ic('print')} طباعة</button><button data-fn="pdf" data-a="${i.type}_${docNo(i).replace('/', '-')}_${i.date}">${ic('save')} حفظ PDF</button>
     ${canc || i.status === 'converted' ? '' : `<button class="g" data-fn="editinv" data-a="${i.id}">${ic('edit')} تعديل</button>`}${!m.fin && !canc && i.status !== 'converted' ? `<button data-fn="convdoc" data-a="${i.id}">تحويل إلى فاتورة</button>` : ''}<button class="g" data-fn="close">إغلاق</button></div>`, 'paperbox');
@@ -981,7 +1028,7 @@ H.cancelinv = async id => {
   const i = (await A.all('SELECT * FROM invoices WHERE id=?', [id]))[0], m = DT[i.type];
   if (!(await ask(`إلغاء الفاتورة رقم ${docNo(i)}؟\nتبقى مسجلة بوسم «ملغاة» (للحفاظ على الترقيم) ويُعاد المخزون.`)) || !(await guard('الإلغاء محمي بكلمة سر'))) return;
   const ls = await A.all('SELECT * FROM invoice_lines WHERE invoice_id=?', [id]);
-  await A.tx([...(m.fin ? ls.map(l => ['UPDATE products SET qty=qty-? WHERE id=?', [m.stock * l.qty, l.product_id]]) : []), ["UPDATE invoices SET status='cancelled' WHERE id=?", [id]]]);
+  await A.tx([...(m.fin ? ls.map(l => ['UPDATE products SET qty=qty-? WHERE id=?', [m.stock * l.qty, l.product_id]]) : []), ["UPDATE invoices SET status='cancelled' WHERE id=?", [id]], ['DELETE FROM cash WHERE inv_id=?', [id]]]);
   log('إلغاء ' + m.label, `رقم ${docNo(i)} — ${money(i.total)}`);
   toast('تم الإلغاء'); await refresh();
 };
@@ -1056,8 +1103,9 @@ pages.recipes = {
   r: async () => {
     const rows = await A.all(`SELECT r.*, p.name pname, p.unit, (SELECT COUNT(*) FROM recipe_lines WHERE recipe_id=r.id) n,
         COALESCE((SELECT SUM(l.qty*m.price_buy) FROM recipe_lines l JOIN products m ON m.id=l.product_id WHERE l.recipe_id=r.id),0) cost FROM recipes r JOIN products p ON p.id=r.product_id ORDER BY r.name`);
+    for (const r of rows) r.manual = +(await getSet('rcost_' + r.id)) || 0;
     main(bar('recipes', `<button data-fn="newrec">${ic('plus')} وصفة جديدة</button>`) +
-      tbl(['الوصفة', 'المنتج الناتج', 'تكفي لإنتاج', 'عدد المواد', 'تكلفة الوحدة', ''], rows.map(r => `<tr><td><b>${esc(r.name)}</b></td><td>${esc(r.pname)}</td><td>${num(r.base_qty)} ${esc(r.unit)}</td><td>${r.n}</td><td>${money(r.base_qty ? r.cost / r.base_qty : 0)}</td>
+      tbl(['الوصفة', 'المنتج الناتج', 'تكفي لإنتاج', 'عدد المواد', 'تكلفة الوحدة', ''], rows.map(r => `<tr><td><b>${esc(r.name)}</b></td><td>${esc(r.pname)}</td><td>${num(r.base_qty)} ${esc(r.unit)}</td><td>${r.n}</td><td>${money(r.manual || (r.base_qty ? r.cost / r.base_qty : 0))}</td>
         <td class="act"><button data-fn="prodrec" data-a="${r.id}">${ic('factory')} إنتاج</button><button class="ib" title="تعديل" data-fn="editrec" data-a="${r.id}">${ic('edit')}</button><button class="ib d" title="حذف" data-fn="delrec" data-a="${r.id}">${ic('trash')}</button></td></tr>`).join('')));
     bindSearch();
   }
@@ -1072,9 +1120,9 @@ async function recForm(id) {
   if (id) { r = (await A.all('SELECT * FROM recipes WHERE id=?', [id]))[0]; ls = await A.all('SELECT * FROM recipe_lines WHERE recipe_id=?', [id]); }
   rst = { id, mats, fin };
   modal(`<h3>${id ? 'تعديل' : 'إنشاء'} وصفة</h3>
-    <div class="row"><label style="flex:2">اسم الوصفة (مثال: dm)<input id="r_n" value="${esc(r.name)}"></label>
-    <label style="flex:2">المنتج الناتج<select id="r_p">${fin.map(p => `<option value="${p.id}" ${p.id == r.product_id ? 'selected' : ''}>${esc(p.name)} (${esc(p.unit)})</option>`).join('')}</select></label>
-    <label style="flex:1">الكمية الناتجة <span class="muted" id="r_u"></span><input id="r_b" type="number" step="any" value="${r.base_qty}"></label></div>
+    <div class="row"><label style="flex:2">المنتج الناتج<select id="r_p">${fin.map(p => `<option value="${p.id}" ${p.id == r.product_id ? 'selected' : ''}>${esc(p.name)} (${esc(p.unit)})</option>`).join('')}</select></label>
+    <label style="flex:1">الكمية الناتجة <span class="muted" id="r_u"></span><input id="r_b" type="number" step="any" value="${r.base_qty}"></label>
+    <label style="flex:1">تكلفة الوحدة (اختياري)<input id="r_c" type="number" step="any" value="${esc(id ? await getSet('rcost_' + id) : '')}" placeholder="من المواد"></label></div>
     <p class="muted">اكتب المواد وكمياتها اللازمة لإنتاج الكمية أعلاه (مثلا: لإنتاج 100 قنطار). عند الإنتاج تكتب الكمية المطلوبة فقط وتُحسب المواد تلقائيا. استعمل نفس وحدة كل مادة في المخزون.</p>
     <table><tbody id="lines"></tbody></table><div class="row"><button type="button" class="g" data-fn="addrl">${ic('plus')} مادة</button><span id="r_tot" class="muted" style="align-self:center"></span></div>
     <div class="row"><button data-fn="saverec">${ic('check')} حفظ</button><button class="g" data-fn="close">إلغاء</button></div>`, true);
@@ -1089,18 +1137,23 @@ H.addrl = o => {
   $('#lines').appendChild(tr);
 };
 H.saverec = async () => {
-  const name = $('#r_n').value.trim(), base = +$('#r_b').value || 0, pid = +$('#r_p').value;
+  const base = +$('#r_b').value || 0, pid = +$('#r_p').value;
   const ls = [...document.querySelectorAll('#lines tr')].map(tr => ({ p: +tr.querySelector('.lp').value, q: +tr.querySelector('.lq').value || 0 })).filter(l => l.q > 0);
-  if (!name || base <= 0 || !ls.length) return say('اكتب اسم الوصفة والكمية الناتجة ومادة واحدة على الأقل');
+  if (base <= 0 || !ls.length) return say('اكتب الكمية الناتجة ومادة واحدة على الأقل');
+  // اسم الوصفة = اسم المنتج (مع رقم إن كانت له وصفة أخرى)
+  const pname = rst.fin.find(p => p.id === pid).name, used = (await A.all('SELECT name FROM recipes WHERE id<>?', [rst.id || 0])).map(x => x.name);
+  let name = pname;
+  for (let n = 2; used.includes(name); n++) name = pname + ' ' + n;
+  const unitCost = +$('#r_c').value > 0 ? $('#r_c').value : '';
   const ops = [];
   if (rst.id) ops.push(['UPDATE recipes SET name=?, product_id=?, base_qty=? WHERE id=?', [name, pid, base, rst.id]], ['DELETE FROM recipe_lines WHERE recipe_id=?', [rst.id]]);
   else ops.push(['INSERT INTO recipes(name,product_id,base_qty) VALUES(?,?,?)', [name, pid, base]]);
   ls.forEach(l => ops.push(['INSERT INTO recipe_lines(recipe_id,product_id,qty) VALUES(?,?,?)', [rst.id || '$first', l.p, l.q]]));
-  await A.tx(ops); log('وصفة', name); H.close(); toast('تم حفظ الوصفة'); await refresh();
+  const first = await A.tx(ops); await setSet('rcost_' + (rst.id || first), unitCost); log('وصفة', name); H.close(); toast('تم حفظ الوصفة'); await refresh();
 };
 H.delrec = async id => {
   if (!(await ask('حذف الوصفة؟ (عمليات الإنتاج السابقة لا تتأثر)')) || !(await guard('الحذف محمي بكلمة سر'))) return;
-  await A.run('DELETE FROM recipes WHERE id=?', [id]); log('حذف وصفة', id); await refresh();
+  await A.run('DELETE FROM recipes WHERE id=?', [id]); await setSet('rcost_' + id, ''); log('حذف وصفة', id); await refresh();
 };
 
 /* ---------- الإنتاج ---------- */
@@ -1128,7 +1181,8 @@ async function prodForm(recId) {
   modal(`<h3>${ic('factory')} عملية إنتاج</h3>
     <div class="row"><label style="flex:2">الوصفة<select id="pr"><option value="0">— بدون وصفة (إدخال يدوي) —</option>${recs.map(r => `<option value="${r.id}" ${r.id === recId ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></label>
     <label style="flex:2">المنتج النهائي<select id="pf">${fin.map(p => `<option value="${p.id}">${esc(p.name)} (${esc(p.unit)})</option>`).join('')}</select></label>
-    <label style="flex:1">الكمية المنتجة <span id="pu" class="muted"></span><input id="pq" type="number" step="any" value="0"></label></div>
+    <label style="flex:1">الكمية المنتجة <span id="pu" class="muted"></span><input id="pq" type="number" step="any" value="0"></label>
+    <label style="flex:1">تكلفة الوحدة (اختياري)<input id="pc" type="number" step="any" placeholder="من المواد"></label></div>
     <div class="row"><label style="flex:1">التاريخ<input id="pd" type="date" value="${today()}"></label><label style="flex:1">تاريخ الصلاحية<input id="pe" type="date"></label></div>
     <h4 class="sec">المواد المستعملة</h4><table><tbody id="lines"></tbody></table>
     <div class="row"><button type="button" class="g" data-fn="addraw">${ic('plus')} مادة</button><span id="pinfo" class="muted" style="align-self:center"></span></div>
@@ -1138,6 +1192,7 @@ async function prodForm(recId) {
   const loadRec = async () => {
     const rid = +$('#pr').value;
     $('#lines').innerHTML = '';
+    $('#pc').value = rid ? await getSet('rcost_' + rid) : '';
     if (!rid) { pst.rec = null; H.addraw(); unitSh(); return; }
     pst.rec = { ...recs.find(r => r.id === rid), lines: await A.all('SELECT * FROM recipe_lines WHERE recipe_id=?', [rid]) };
     $('#pf').value = pst.rec.product_id; unitSh();
@@ -1150,7 +1205,7 @@ async function prodForm(recId) {
     document.querySelectorAll('#lines tr').forEach(tr => { if (tr.dataset.base && !tr.dataset.touched) tr.querySelector('.lq').value = num(+tr.dataset.base * f); });
     pinfo();
   };
-  $('#pr').onchange = loadRec; $('#pq').oninput = scaleRec;
+  $('#pr').onchange = loadRec; $('#pq').oninput = () => { scaleRec(); pinfo(); }; $('#pc').oninput = () => pinfo();
   pst.pinfo = pinfo;
   unitSh();
   await loadRec();
@@ -1159,8 +1214,9 @@ function pinfo() {
   let cost = 0, inq = 0, warn = [];
   const need = {};
   document.querySelectorAll('#lines tr').forEach(tr => { const id = +tr.querySelector('.lp').value, q = +tr.querySelector('.lq').value || 0, p = pst.raw.find(x => x.id === id); cost += q * p.price_buy; if (p.kind !== 'pack') inq += q; need[id] = (need[id] || 0) + q; tr.querySelector('.st').textContent = `المخزون: ${num(p.qty)} ${p.unit}`; tr.classList.toggle('lowrow', q > p.qty); });
-  const q = +$('#pq').value || 0;
-  $('#pinfo').innerHTML = `مجموع المواد: <b>${num(inq)}</b> — التكلفة: <b>${money(cost)}</b>${q > 0 ? ` — تكلفة الوحدة: <b>${money(cost / q)}</b>` : ''}${q > 0 && inq > 0 ? ` — المردود المتوقع: <b>${(q / inq * 100).toFixed(1)}%</b>` : ''}`;
+  const q = +$('#pq').value || 0, manual = +$('#pc').value || 0;
+  if (manual > 0) cost = manual * q;
+  $('#pinfo').innerHTML = `مجموع المواد: <b>${num(inq)}</b> — التكلفة: <b>${money(cost)}</b>${q > 0 ? ` — تكلفة الوحدة: <b>${money(cost / q)}</b>${manual > 0 ? ' (يدوية)' : ''}` : ''}${q > 0 && inq > 0 ? ` — المردود المتوقع: <b>${(q / inq * 100).toFixed(1)}%</b>` : ''}`;
 }
 H.addraw = o => {
   o = o && o.nodeType ? {} : (o || {});
@@ -1181,7 +1237,8 @@ H.saveprod = async () => {
   ls.forEach(l => { need[l.p] = (need[l.p] || 0) + l.q; });
   const shortN = Object.entries(need).filter(([id, n]) => n > pst.raw.find(r => r.id == id).qty).map(([id]) => pst.raw.find(r => r.id == id).name);
   if (shortN.length && !(await ask('الكمية المستعملة أكبر من المخزون في: ' + shortN.join('، ') + '\nمتابعة؟'))) return;
-  const cost = r2(ls.reduce((s, l) => s + l.q * pst.raw.find(r => r.id == l.p).price_buy, 0));
+  const manual = +$('#pc').value || 0;
+  const cost = r2(manual > 0 ? manual * q : ls.reduce((s, l) => s + l.q * pst.raw.find(r => r.id == l.p).price_buy, 0));
   const inq = ls.reduce((s, l) => s + (pst.raw.find(r => r.id == l.p).kind === 'pack' ? 0 : l.q), 0);
   const fp = pst.fin.find(x => x.id == pf), oldQty = Math.max(0, fp.qty || 0);
   const newCost = r2((oldQty * fp.price_buy + cost) / (oldQty + q));
@@ -1229,6 +1286,7 @@ H.undo = async () => {
       // إعادة تكلفة الشراء السابقة، فقط إذا لم تتغير منذ هذه الفاتورة
       ...Object.keys(u.before || {}).map(pid => ['UPDATE products SET price_buy=? WHERE id=? AND price_buy=?', [u.before[pid], +pid, u.after[pid]]]),
       ["UPDATE invoices SET status='cancelled' WHERE id=?", [u.id]],
+      ['DELETE FROM cash WHERE inv_id=?', [u.id]],
       ...(i.src_doc ? [["UPDATE invoices SET status='ok' WHERE id=?", [i.src_doc]]] : [])
     ]);
     log('تراجع عن ' + m.label, `رقم ${docNo(i)} — ${money(i.total)}`);
@@ -1437,8 +1495,9 @@ async function cashFlow(from, to) {      // حركة الصندوق بين تا�
   f.suppPay = (await A.all("SELECT SUM(y.amount) v FROM payments y JOIN parties p ON p.id=y.party_id WHERE p.type='supplier' AND y.date>=? AND y.date<=?", [from, to]))[0].v || 0;
   f.income = (await A.all("SELECT SUM(amount) v FROM cash WHERE kind='income' AND date>=? AND date<=?", [from, to]))[0].v || 0;
   f.expense = (await A.all("SELECT SUM(amount) v FROM cash WHERE kind='expense' AND date>=? AND date<=?", [from, to]))[0].v || 0;
+  f.adv = (await A.all("SELECT SUM(amount) v FROM cash WHERE kind='adv' AND date>=? AND date<=?", [from, to]))[0].v || 0;
   f.wages = (await A.all('SELECT SUM(amount) v FROM emp_ops WHERE date>=? AND date<=?', [from, to]))[0].v || 0;
-  f.in = f.sale + f.custPay + f.income; f.out = f.purch + f.suppPay + f.expense + f.wages; f.net = f.in - f.out;
+  f.in = f.sale + f.custPay + f.income; f.out = f.purch + f.suppPay + f.expense + f.wages + f.adv; f.net = f.in - f.out;
   return f;
 }
 pages.closing = {
@@ -1452,7 +1511,7 @@ pages.closing = {
       `<div class="paper rep">${paperHead(co)}<div class="p-title">CLÔTURE DE CAISSE — ${esc(dmy(d))}</div>
       <table class="p-tot slipt wide"><tr class="h"><td colspan="2"><b>الرصيد الافتتاحي (بداية اليوم)</b></td></tr>${row('رصيد الصندوق في بداية اليوم', o.net)}
       <tr class="h"><td colspan="2"><b>المقبوضات</b></td></tr>${row('مبيعات نقدية (المدفوع في فواتير اليوم)', f.sale)}${row('دفعات الزبائن', f.custPay)}${row('إيرادات أخرى', f.income)}${row('مجموع المقبوضات', f.in, 'sum')}
-      <tr class="h"><td colspan="2"><b>المدفوعات</b></td></tr>${row('مشتريات مدفوعة', f.purch)}${row('دفعات الموردين', f.suppPay)}${row('مصاريف', f.expense)}${row('أجور وسلف العمال', f.wages)}${row('مجموع المدفوعات', f.out, 'sum')}
+      <tr class="h"><td colspan="2"><b>المدفوعات</b></td></tr>${row('مشتريات مدفوعة', f.purch)}${row('دفعات الموردين', f.suppPay)}${row('مصاريف', f.expense)}${row('أجور وسلف العمال', f.wages)}${f.adv ? row('شحن وتفريغ على الغير', f.adv) : ''}${row('مجموع المدفوعات', f.out, 'sum')}
       ${row('<b>الرصيد النظري للصندوق (نهاية اليوم)</b>', o.net + f.net, 'sum total')}</table>
       <p class="rc">مبيعات اليوم: ${st.n || 0} فاتورة — ${fmt(st.t || 0)} دج، منها بالدين: ${fmt(st.c || 0)} دج</p>
       <p class="rc noprint">النقد الفعلي في الصندوق: <input id="cl_real" type="number" step="any" style="width:140px"> الفرق: <b id="cl_diff"></b></p>
@@ -1571,7 +1630,7 @@ H.accinv = async () => {
     ...rows.map(r => { const sg = r.is_return ? -1 : 1, ht = sg * (r.ht || 0), dc = sg * (r.discount || 0), net = ht - dc, tva = r.nb ? r2(net * (r.tva || 0) / 100) : r2(r.total - net), ttc = r.nb ? net + tva : r.total; return [docNo(r), r.date, (r.type === 'sale' ? 'بيع' : 'شراء') + (r.is_return ? ' (مرتجع)' : ''), r.pname, f(ht), f(dc), r.tva || 0, f(tva), f(ttc), f(r.total), f(r.paid), f(r.total - r.paid), r.status === 'cancelled' ? 'ملغاة' : '']; })]);
 };
 H.accexp = async () => {
-  const rows = await A.all("SELECT * FROM cash WHERE date>=? AND date<=? ORDER BY date, id", [acc.from, acc.to]);
+  const rows = await A.all("SELECT * FROM cash WHERE date>=? AND date<=? AND COALESCE(kind,'')<>'adv' ORDER BY date, id", [acc.from, acc.to]);
   await saveCsv(`مصاريف_${acc.from}_${acc.to}.csv`, [['التاريخ', 'النوع', 'الصنف', 'البيان', 'المبلغ'], ...rows.map(r => [r.date, r.kind === 'income' ? 'إيراد' : 'مصروف', r.cat || '', r.label || '', r.amount])]);
 };
 H.accsum = async () => {
@@ -1859,8 +1918,14 @@ document.body.insertAdjacentHTML('beforeend', '<datalist id="units">' + UNITS.ma
     hasPwd = await A.pwdHas();
     if (hasPwd) await lockScreen();
     try { if (localStorage.company && !(await getSet('company'))) await setSet('company', localStorage.company); } catch {}
+    await migrateCharges();
     buildShell();
     await H.go('dash');
     refreshBadge();
   } catch (e) { document.body.insertAdjacentHTML('afterbegin', '<p style="color:red;padding:20px">خطأ في بدء التشغيل: ' + esc(e.message) + '</p>'); throw e; }
 })();
+
+/* خانات الأرقام لا تبدأ بصفر: تبقى فارغة وتُحسب صفرا */
+const noZero = i => { if (i.type === 'number' && i.value === '0') { i.value = ''; i.placeholder = '0'; } };
+new MutationObserver(list => list.forEach(m => m.addedNodes.forEach(n => { if (n.nodeType === 1) (n.matches('input') ? [n] : n.querySelectorAll('input')).forEach(noZero); }))).observe(document.body, { childList: true, subtree: true });
+document.addEventListener('focusin', e => { if (e.target.matches('input')) noZero(e.target); });
