@@ -40,12 +40,13 @@ function migrate() {
     if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
   };
   const L = {
-    invoices: [['tva', 'REAL DEFAULT 0'], ['driver', 'TEXT'], ['plate', 'TEXT'], ['city', 'TEXT'], ['party_name', 'TEXT'], ['status', "TEXT DEFAULT 'ok'"], ['num', 'INTEGER'], ['yr', 'INTEGER'], ['discount', 'REAL DEFAULT 0'], ['is_return', 'INTEGER DEFAULT 0'], ['src_doc', 'INTEGER'], ['nb', 'INTEGER DEFAULT 0']],
+    invoices: [['tva', 'REAL DEFAULT 0'], ['driver', 'TEXT'], ['plate', 'TEXT'], ['city', 'TEXT'], ['party_name', 'TEXT'], ['status', "TEXT DEFAULT 'ok'"], ['num', 'INTEGER'], ['yr', 'INTEGER'], ['discount', 'REAL DEFAULT 0'], ['is_return', 'INTEGER DEFAULT 0'], ['src_doc', 'INTEGER'], ['nb', 'INTEGER DEFAULT 0'], ['cycle', 'INTEGER DEFAULT 1']],
     invoice_lines: [['cost', 'REAL DEFAULT 0'], ['lot', 'TEXT'], ['exp', 'TEXT']],
     products: [['price_whole', 'REAL DEFAULT 0'], ['shelf_days', 'INTEGER DEFAULT 0']],
-    parties: [['sys', 'INTEGER DEFAULT 0'], ['credit_limit', 'REAL DEFAULT 0'], ['price_mode', "TEXT DEFAULT 'retail'"], ['main_product_id', 'INTEGER']],
+    parties: [['sys', 'INTEGER DEFAULT 0'], ['credit_limit', 'REAL DEFAULT 0'], ['price_mode', "TEXT DEFAULT 'retail'"], ['main_product_id', 'INTEGER'], ['cycle', 'INTEGER DEFAULT 1']],
     productions: [['in_qty', 'REAL DEFAULT 0'], ['exp', 'TEXT'], ['recipe_name', 'TEXT']],
-    cash: [['cat', 'TEXT']]
+    cash: [['cat', 'TEXT']],
+    payments: [['cycle', 'INTEGER DEFAULT 1']]
   };
   for (const t in L) for (const [n, d] of L[t]) add(t, n, d);
 }
